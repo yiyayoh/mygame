@@ -50,7 +50,7 @@ let playbackRun = 0;
 let activeModal = null;
 let modalFocus = null;
 const settings = {
-  typeMs: 32, fontSize: 0, musicEnabled: true, musicVolume: 35,
+  autoMs: 0, typeMs: 32, fontSize: 0, musicEnabled: true, musicVolume: 35,
   ...store.get(SETTINGS_KEY, {}),
 };
 
@@ -130,14 +130,15 @@ function closeModal() {
 function applySettings() {
   if (settings.fontSize) document.documentElement.style.setProperty('--reading-size', `${settings.fontSize}px`);
   else document.documentElement.style.removeProperty('--reading-size');
+  $('setting-auto').value = String(settings.autoMs);
   $('setting-speed').value = String(settings.typeMs);
   $('setting-size').value = String(settings.fontSize);
   $('music-volume').value = String(settings.musicVolume);
   $('music-volume-value').value = `${settings.musicVolume}%`;
 }
 applySettings();
-for (const [id, key] of [['setting-speed', 'typeMs'], ['setting-size', 'fontSize']]) {
-  $(id).addEventListener('change', (e) => { settings[key] = Number(e.target.value); store.set(SETTINGS_KEY, settings); applySettings(); scrollDown(); });
+for (const [id, key] of [['setting-auto','autoMs'], ['setting-speed', 'typeMs'], ['setting-size', 'fontSize']]) {
+  $(id).addEventListener('change', (e) => { settings[key] = Number(e.target.value); store.set(SETTINGS_KEY, settings); applySettings(); if(waiting) scheduleTurn(); scrollDown(); });
 }
 for (const id of ['btn-settings', 'btn-title-settings']) $(id).addEventListener('click', () => openModal('settings'));
 $('settings-close').addEventListener('click', closeModal);
@@ -206,10 +207,24 @@ function typeInto(node, text) {
   });
 }
 
+let turnTimer;
+function scheduleTurn() {
+  clearTimeout(turnTimer);
+  if (!settings.autoMs || !waiting) return;
+  const length = log.lastElementChild?.textContent.length ?? 0;
+  turnTimer = setTimeout(() => {
+    if (document.hidden || activeModal || !followLog || hasLogSelection()) scheduleTurn();
+    else advance();
+  }, 1100 + length * settings.autoMs);
+}
+
 function waitClick() {
   nextHint.classList.remove('hidden');
   scrollDown();
-  return new Promise((r) => { waiting = () => { nextHint.classList.add('hidden'); r(); }; });
+  return new Promise((r) => {
+    waiting = () => { clearTimeout(turnTimer); nextHint.classList.add('hidden'); r(); };
+    scheduleTurn();
+  });
 }
 
 function textLine(raw, container = log) {
@@ -726,14 +741,18 @@ function renderAnswers(q) {
   else if (q.order) renderOrder(q);
   else if (q.multi) renderMulti(q);
   else if (q.options) {
-    q.options.forEach((text, i) => {
+    const order = q.options.map((_,i) => i);
+    // Keep the original indices for replies and saved progress.
+    if (q.answer !== 'any') order.push(...order.splice(0, (Number(state.ded.slice(1)) + state.q) % order.length));
+    for (const i of order) {
+      const text = q.options[i];
       const b = el('button', 'btn', text);
       b.dataset.option = i;
       // answer: 'any' 表示没有对错，每个选项有自己的回应
       const correct = q.answer === 'any' || i === q.answer;
       b.addEventListener('click', () => answer(q, correct, b, text, q.replies?.[i]));
       controls.appendChild(b);
-    });
+    }
   } else {
     const b = el('button', 'btn primary', '从线索本中出示证据');
     b.dataset.evidence = '1';
