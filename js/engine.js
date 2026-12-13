@@ -1,3 +1,4 @@
+import { withMargins } from './story/margins.js';
 // 文字推理游戏引擎：剧情播放、调查（地点 / 人物 / 出示线索）、推理问答、存档。
 import { START, CLUES, PROFILES, SCENES, HUBS, DEDUCTIONS, WRONG_LINES } from './story.js';
 import { Rain } from './rain.js';
@@ -500,7 +501,7 @@ function runScene(id) {
   soundtrack.setCue(musicCueFor(state));
   save();
   const s = SCENES[id];
-  return play(s.lines, { type: 'scene', id });
+  return play(withMargins(id, s.lines, state.margin), { type: 'scene', id });
 }
 
 function finishScene(id) {
@@ -557,6 +558,53 @@ async function present(person) {
   return play(reaction, { type: 'presentation', key: presentationKey(state.hub, person.id, id) });
 }
 
+function renderMargin() {
+  const box = el('details', 'margin-choice');
+  box.append(el('summary', null, state.margin ? '笔记页边 · 已标记，可改选' : '笔记页边 · 圈一句你在意的话（可选）'));
+  for (const [key, text] of [['first', '别再拍那扇门了。'], ['last', '她家门上有一只燕子。']]) {
+    const b = el('button', 'tool', text);
+    b.setAttribute('aria-pressed', String(state.margin === key));
+    b.onclick = () => {
+      state.margin = key;
+      save();
+      for (const item of box.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === b));
+      box.firstChild.textContent = '笔记页边 · 已标记，可改选';
+    };
+    box.append(b);
+  }
+  controls.append(box);
+}
+
+function nextInvestigation(hub) {
+  const actions = [];
+  for (const group of [...hub.locations, ...hub.people]) {
+    for (const item of group.items ?? group.talks) {
+      const key = `${state.hub}:${item.id}`;
+      if (state.done.includes(key) || !hasAll(item.requires) || item.optional) continue;
+      actions.push({ label: group.name + ' · ' + item.name, lines: item.lines, after: { type: 'action', key } });
+    }
+  }
+  for (const person of hub.people) {
+    for (const [id, lines] of Object.entries(person.present ?? {})) {
+      const key = presentationKey(state.hub, person.id, id);
+      if (has(id) && !state.presented.includes(key)) {
+        actions.push({ label: person.name + ' · 出示' + CLUES[id].name, lines, after: { type: 'presentation', key } });
+      }
+    }
+  }
+  const priority = new Set(hub.goal.requires);
+  if (state.hub === 'hub2') priority.add('portrait');
+  return actions.find(a => a.lines.some(l => priority.has(l.clue) && !has(l.clue)))
+      ?? actions.find(a => a.lines.some(l => l.clue && !has(l.clue))) ?? actions[0];
+}
+
+function readButton(text, onClick) {
+  const b = el('button', 'read-along', text);
+  b.dataset.read = '1';
+  b.addEventListener('click', onClick);
+  return b;
+}
+
 function renderHub() {
   const hub = HUBS[state.hub];
   controls.replaceChildren();
@@ -580,10 +628,17 @@ function renderHub() {
       hint.classList.remove('hidden');
     });
     status.append(el('span', 'goal', `${hub.goal.deduction ? '推理所需的' : '需要找到的'}关键线索：${got} / ${need.length}`), button);
+    const next = nextInvestigation(hub);
+    if (next) help.append(readButton('顺着读　›　' + next.label, () => {
+      dimOld();
+      addLine('sys', next.label);
+      play(next.lines, next.after);
+    }));
     help.append(status, hint);
     controls.appendChild(help);
   }
 
+  if (state.hub === 'hub3') renderMargin();
   const tabs = el('div', 'tabs');
   for (const [key, label] of [['loc', '地点'], ['people', '人物']]) {
     const t = el('button', state.hubTab === key ? 'on' : '', label);
@@ -641,7 +696,7 @@ function renderHub() {
 
 // ---------------- 推理 ----------------
 function enterDeduction(id) {
-  Object.assign(state, { mode: 'deduction', ded: id, q: 0, testimonyDraft: null, linkDraft: null, answerDraft: null, reviewStarted: !DEDUCTIONS[id].review });
+  Object.assign(state, { mode: 'deduction', ded: id, q: 0, readRound: false, testimonyDraft: null, linkDraft: null, answerDraft: null, reviewStarted: !DEDUCTIONS[id].review });
   soundtrack.setCue(musicCueFor(state));
   save();
   dimOld();
@@ -660,6 +715,7 @@ function askQuestion() {
   p.appendChild(document.createTextNode(q.q));
   state.history.push({ cls: 'question', label: `问题 ${state.q + 1} / ${d.questions.length}`, text: q.q });
   save();
+  if (state.readRound && q.answer !== 'any') return readReasoning(q);
   renderAnswers(q);
 }
 
@@ -687,6 +743,19 @@ function renderAnswers(q) {
     });
     controls.appendChild(b);
   }
+  if (q.answer !== 'any') {
+    const bar = el('div', 'read-options');
+    bar.append(readButton('随读这一题', () => readReasoning(q)));
+    if (state.q + 1 < DEDUCTIONS[state.ded].questions.length) {
+      const round = readButton('本轮随读', () => {
+        state.readRound = true;
+        readReasoning(q);
+      });
+      round.dataset.round = '1';
+      bar.append(round);
+    }
+    controls.prepend(bar);
+  }
   if (DEDUCTIONS[state.ded].review) {
     const skip = el('button', 'btn', '结束回顾，继续调查');
     skip.dataset.skipReview = '1';
@@ -694,6 +763,28 @@ function renderAnswers(q) {
     controls.appendChild(skip);
   }
   scrollDown();
+}
+
+function readReasoning(q) {
+  const t = q.testimony;
+  let evidence;
+  let lines;
+  if (t) {
+    evidence = t.clue.find(has);
+    lines = [t.statements[t.answer], CLUES[evidence].text];
+  } else if (q.link) {
+    lines = q.link.clues.map(id => CLUES[id].text);
+  } else if (q.clue) {
+    const id = q.clue.find(has);
+    lines = [CLUES[id].name + '。' + CLUES[id].text];
+  } else if (q.order) lines = [q.order.join(' → ')];
+  else if (q.multi) lines = [q.answer.map(i => q.multi[i]).join('、')];
+  else lines = [q.options[q.answer]];
+  state.assisted = (state.assisted ?? 0) + 1;
+  addLine('sys', state.readRound ? '本轮随读' : '梳理思路');
+  if (evidence) recordFinding(q, evidence);
+  if (q.link) recordLink(q, q.link.clues);
+  play([...lines, ...(q.right ?? [])], { type: 'answer', correct: true, q: state.q });
 }
 
 function finishReview() {
@@ -971,7 +1062,7 @@ function renderReportStats(list, report) {
     ['发现矛盾', `${report.findings.length - linked} 处`],
     ['线索联结', `${linked} 组`],
     ['推理失误', `${report.mistakes} 次`],
-    ['评价', rating(report.mistakes)],
+    ['评价', report.assisted ? '随读 · ' + report.assisted + ' 题辅助' : rating(report.mistakes)],
   ]) {
     const row = el('div');
     row.append(`${label}：`, el('b', null, value));
@@ -985,7 +1076,7 @@ function showEnding(ending) {
   if (!endings.includes(ending.name)) store.set(ENDINGS_KEY, [...endings, ending.name]);
   $('ending-name').textContent = ending.name;
   $('ending-sub').textContent = ending.sub;
-  const report = { ending: ending.name, clues: state.clues.length, totalClues: Object.keys(CLUES).length, findings: state.findings, mistakes: state.mistakes };
+  const report = { ending: ending.name, clues: state.clues.length, totalClues: Object.keys(CLUES).length, findings: state.findings, assisted: state.assisted ?? 0, mistakes: state.mistakes };
   const reports = store.get(REPORTS_KEY, []).filter((entry) => entry.ending !== ending.name);
   store.set(REPORTS_KEY, [report, ...reports]);
   renderReportStats($('ending-stats'), report);

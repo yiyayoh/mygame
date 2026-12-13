@@ -244,3 +244,18 @@ input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px s
 @media (prefers-reduced-motion: reduce) {
   .line, .btn.shake { animation: none; }
 }
+
+.read-along {
+  display:block;width:100%;text-align:left;padding:10px 14px;margin:0 0 10px;
+  border:1px solid #574934;border-left:3px solid var(--lamp);
+  background:#211f1d;color:#e8ca96;border-radius:4px;font:inherit;
+  line-height:1.6;cursor:pointer;overflow-wrap:anywhere;
+}
+.read-along:hover,.read-along:focus-visible {background:#353025}
+.margin-choice {padding:8px 0 12px;color:var(--ink);font-size:14px}
+.margin-choice summary {color:var(--lamp);cursor:pointer}
+.margin-choice button {display:block;margin-top:8px;text-align:left;white-space:normal}
+.margin-choice [aria-pressed=true] {border-color:var(--lamp);color:var(--lamp)}
+
+.read-options {display:flex;gap:8px}
+.read-options .read-along {flex:1;text-align:center;padding:8px 4px;font-size:14px}
